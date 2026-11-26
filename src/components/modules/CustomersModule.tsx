@@ -28,6 +28,7 @@ export const CustomersModule: React.FC = () => {
   const [search, setSearch] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedCustomerForLedger, setSelectedCustomerForLedger] = useState<Customer | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Add / Edit Customer Modal State
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -259,7 +260,12 @@ export const CustomersModule: React.FC = () => {
 
   const getCustomerLedger = (customer: Customer) => {
     const saleEntries = sales
-      .filter((s) => s.customerId === customer.id)
+      .filter(
+        (s) =>
+          s.customerId === customer.id ||
+          (!s.customerId &&
+            s.customerName.trim().toLowerCase() === customer.name.trim().toLowerCase())
+      )
       .map((s) => ({
         id: s.id,
         date: s.date,
@@ -469,17 +475,38 @@ export const CustomersModule: React.FC = () => {
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          onClick={() => {
-                            if (confirm(`Delete customer "${c.name}"?`)) {
-                              deleteCustomer(c.id);
-                            }
-                          }}
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
-                          title="Delete"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDeleteId === c.id ? (
+                          <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-md px-1.5 py-0.5">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await deleteCustomer(c.id);
+                                setConfirmDeleteId(null);
+                                setDuesSuccessBanner(`Deleted customer "${c.name}"`);
+                                setTimeout(() => setDuesSuccessBanner(''), 4000);
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white rounded cursor-pointer"
+                            >
+                              Confirm Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-1 py-0.5 text-[10px] font-semibold text-gray-600 hover:text-gray-900 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(c.id)}
+                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
+                            title="Delete Customer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1041,21 +1068,40 @@ export const CustomersModule: React.FC = () => {
               </div>
             </div>
 
-            <div className="px-5 py-3 border-t border-gray-200 bg-gray-50 rounded-b-xl flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                className="px-3.5 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-100 text-gray-700 font-medium cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSave}
-                className="px-4 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-semibold cursor-pointer"
-              >
-                Save Customer
-              </button>
+            <div className="px-5 py-3 border-t border-gray-200 bg-gray-50 rounded-b-xl flex justify-between items-center gap-2">
+              <div>
+                {editingId && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await deleteCustomer(editingId);
+                      setIsModalOpen(false);
+                      setDuesSuccessBanner(`Deleted customer "${name}"`);
+                      setTimeout(() => setDuesSuccessBanner(''), 4000);
+                    }}
+                    className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-semibold text-xs flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete Customer
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="px-3.5 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-100 text-gray-700 font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  className="px-4 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-semibold cursor-pointer"
+                >
+                  Save Customer
+                </button>
+              </div>
             </div>
           </div>
         </div>

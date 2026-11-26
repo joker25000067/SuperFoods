@@ -21,6 +21,7 @@ import {
 import {
   STORES,
   getAllFromStore,
+  getFromStore,
   putInStore,
   deleteFromStore,
   getSettings,
@@ -249,23 +250,81 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         loadedProducts = [...DEFAULT_RAVI_PRODUCTS];
       }
 
+      // Automatically purge "tariq ahmde" entry across stores if present
+      const isTariqAhmde = (val?: string) =>
+        Boolean(val && /tariq[\s\t"”']*ahmde/i.test(val));
+
+      const cleanedCustomers: Customer[] = [];
+      for (const c of sCustomers) {
+        if (isTariqAhmde(c.name) || isTariqAhmde(c.shopName)) {
+          await deleteFromStore(STORES.CUSTOMERS, c.id);
+        } else {
+          cleanedCustomers.push(c);
+        }
+      }
+
+      const cleanedSales: SaleOrder[] = [];
+      for (const s of sSales) {
+        if (isTariqAhmde(s.customerName)) {
+          await deleteFromStore(STORES.SALES, s.id);
+        } else {
+          cleanedSales.push(s);
+        }
+      }
+
+      const cleanedSuppliers: Supplier[] = [];
+      for (const sup of sSuppliers) {
+        if (isTariqAhmde(sup.name) || isTariqAhmde(sup.notes)) {
+          await deleteFromStore(STORES.SUPPLIERS, sup.id);
+        } else {
+          cleanedSuppliers.push(sup);
+        }
+      }
+
+      const cleanedEmployees: Employee[] = [];
+      for (const emp of sEmp) {
+        if (isTariqAhmde(emp.name)) {
+          await deleteFromStore(STORES.EMPLOYEES, emp.id);
+        } else {
+          cleanedEmployees.push(emp);
+        }
+      }
+
+      const cleanedCashbook: CashbookEntry[] = [];
+      for (const csh of sCash) {
+        if (isTariqAhmde(csh.description) || isTariqAhmde(csh.reference)) {
+          await deleteFromStore(STORES.CASHBOOK, csh.id);
+        } else {
+          cleanedCashbook.push(csh);
+        }
+      }
+
+      const cleanedExpenses: Expense[] = [];
+      for (const exp of sExp) {
+        if (isTariqAhmde(exp.paidTo) || isTariqAhmde(exp.notes)) {
+          await deleteFromStore(STORES.EXPENSES, exp.id);
+        } else {
+          cleanedExpenses.push(exp);
+        }
+      }
+
       setSettings(sSettings);
       setProducts((loadedProducts || []).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
       setRawMaterials(sRaw.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
       setPackaging(sPkg.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
-      setSuppliers(sSuppliers.sort((a, b) => a.name.localeCompare(b.name)));
-      setCustomers(sCustomers.sort((a, b) => a.name.localeCompare(b.name)));
+      setSuppliers(cleanedSuppliers.sort((a, b) => a.name.localeCompare(b.name)));
+      setCustomers(cleanedCustomers.sort((a, b) => a.name.localeCompare(b.name)));
       setPurchases(sPurchases.sort((a, b) => b.date.localeCompare(a.date)));
-      setSales(sSales.sort((a, b) => b.date.localeCompare(a.date)));
+      setSales(cleanedSales.sort((a, b) => b.date.localeCompare(a.date)));
       setProduction(sProd.sort((a, b) => b.date.localeCompare(a.date)));
       setStockLogs(sStock.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
       setWastage(sWastage.sort((a, b) => b.date.localeCompare(a.date)));
-      setEmployees(sEmp.sort((a, b) => a.name.localeCompare(b.name)));
+      setEmployees(cleanedEmployees.sort((a, b) => a.name.localeCompare(b.name)));
       setAttendance(sAtt.sort((a, b) => b.date.localeCompare(a.date)));
       setSalaries(sSal.sort((a, b) => b.date.localeCompare(a.date)));
       setMachines(sMach.sort((a, b) => a.machineName.localeCompare(b.machineName)));
-      setExpenses(sExp.sort((a, b) => b.date.localeCompare(a.date)));
-      setCashbook(sCash.sort((a, b) => b.date.localeCompare(a.date)));
+      setExpenses(cleanedExpenses.sort((a, b) => b.date.localeCompare(a.date)));
+      setCashbook(cleanedCashbook.sort((a, b) => b.date.localeCompare(a.date)));
     } catch (err) {
       console.error('Failed to load records from IndexedDB:', err);
     } finally {
@@ -542,22 +601,65 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // SALES ORDERS (With automatic Finished Goods stock deduction, Customer balance update, Cashbook recording)
   const saveSaleOrder = async (data: Omit<SaleOrder, 'id' | 'createdAt'> & { id?: string }) => {
     const now = new Date().toISOString();
-    const isNew = !data.id;
+    const existingOrder = data.id ? await getFromStore<SaleOrder>(STORES.SALES, data.id) : null;
+    const isNew = !existingOrder;
+
+    // Resolve customer directly from IndexedDB (by ID first, then case-insensitive name/shop match, or auto-create)
+    const allCustomers = await getAllFromStore<Customer>(STORES.CUSTOMERS);
+    const trimmedName = (data.customerName || '').trim();
+    const normalizedName = trimmedName.toLowerCase();
+
+    let resolvedCustomer: Customer | undefined = data.customerId
+      ? allCustomers.find((c) => c.id === data.customerId)
+      : undefined;
+
+    if (!resolvedCustomer && normalizedName) {
+      resolvedCustomer = allCustomers.find(
+        (c) =>
+          c.name.trim().toLowerCase() === normalizedName ||
+          (c.shopName && c.shopName.trim().toLowerCase() === normalizedName)
+      );
+    }
+
+    if (!resolvedCustomer && trimmedName) {
+      resolvedCustomer = {
+        id: generateId('cust'),
+        name: trimmedName,
+        shopName: '',
+        phone: (data.customerPhone || '').trim(),
+        cityOrArea: (data.customerArea || '').trim(),
+        openingBalance: 0,
+        currentBalance: 0,
+        dueAdjustments: [],
+        notes: 'Auto-created from Sales Order',
+        createdAt: now,
+      };
+      await putInStore(STORES.CUSTOMERS, resolvedCustomer);
+    }
+
     const order: SaleOrder = {
       ...data,
       id: data.id || generateId('ord'),
-      createdAt: (data as SaleOrder).createdAt || now,
+      customerId: resolvedCustomer ? resolvedCustomer.id : (data.customerId || ''),
+      customerName: trimmedName || data.customerName,
+      subTotal: Number(data.subTotal || 0),
+      discount: Number(data.discount || 0),
+      totalAmount: Number(data.totalAmount || 0),
+      paidAmount: Number(data.paidAmount || 0),
+      dueAmount: Number(data.dueAmount || 0),
+      createdAt: (data as SaleOrder).createdAt || existingOrder?.createdAt || now,
     };
 
     await putInStore(STORES.SALES, order);
 
     if (isNew) {
-      // Deduct Finished Product Stock
+      // Deduct Finished Product Stock using latest IndexedDB records
+      const latestProducts = await getAllFromStore<ProductItem>(STORES.PRODUCTS);
       for (const item of order.items) {
         if (item.productId) {
-          const prod = products.find((p) => p.id === item.productId);
+          const prod = latestProducts.find((p) => p.id === item.productId);
           if (prod) {
-            const updatedStock = Math.max(0, prod.stock - item.qty);
+            const updatedStock = Math.max(0, Number(prod.stock || 0) - Number(item.qty || 0));
             const updatedProd = { ...prod, stock: updatedStock, updatedAt: now };
             await putInStore(STORES.PRODUCTS, updatedProd);
 
@@ -567,7 +669,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               itemType: 'product',
               itemId: prod.id,
               itemName: `${prod.name} ${item.variantName ? `(${item.variantName})` : ''}`,
-              changeQty: -item.qty,
+              changeQty: -Number(item.qty || 0),
               resultingStock: updatedStock,
               reason: `Sale Invoice #${order.invoiceNo}`,
               referenceNo: order.invoiceNo,
@@ -578,13 +680,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
-      // Update Customer balance (due amount adds to customer receivable)
-      if (order.customerId && order.dueAmount > 0) {
-        const cust = customers.find((c) => c.id === order.customerId);
-        if (cust) {
-          const updatedCust = { ...cust, currentBalance: cust.currentBalance + order.dueAmount };
-          await putInStore(STORES.CUSTOMERS, updatedCust);
-        }
+      // Add order's dueAmount automatically to customer's currentBalance
+      if (resolvedCustomer && order.dueAmount > 0) {
+        const updatedCust: Customer = {
+          ...resolvedCustomer,
+          currentBalance: Number(resolvedCustomer.currentBalance || 0) + order.dueAmount,
+        };
+        await putInStore(STORES.CUSTOMERS, updatedCust);
       }
 
       // If paid amount > 0, log in Cashbook
@@ -604,6 +706,39 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         };
         await putInStore(STORES.CASHBOOK, cashEntry);
       }
+    } else if (existingOrder) {
+      // Adjust customer due balance cleanly when an existing order is edited
+      const prevDue = Number(existingOrder.dueAmount || 0);
+      const newDue = Number(order.dueAmount || 0);
+      const prevNormalizedName = (existingOrder.customerName || '').trim().toLowerCase();
+      const prevCustomer = existingOrder.customerId
+        ? allCustomers.find((c) => c.id === existingOrder.customerId)
+        : prevNormalizedName
+        ? allCustomers.find((c) => c.name.trim().toLowerCase() === prevNormalizedName)
+        : undefined;
+
+      if (prevCustomer && resolvedCustomer && prevCustomer.id === resolvedCustomer.id) {
+        const delta = newDue - prevDue;
+        if (delta !== 0) {
+          await putInStore(STORES.CUSTOMERS, {
+            ...resolvedCustomer,
+            currentBalance: Math.max(0, Number(resolvedCustomer.currentBalance || 0) + delta),
+          });
+        }
+      } else {
+        if (prevCustomer && prevDue > 0) {
+          await putInStore(STORES.CUSTOMERS, {
+            ...prevCustomer,
+            currentBalance: Math.max(0, Number(prevCustomer.currentBalance || 0) - prevDue),
+          });
+        }
+        if (resolvedCustomer && newDue > 0) {
+          await putInStore(STORES.CUSTOMERS, {
+            ...resolvedCustomer,
+            currentBalance: Number(resolvedCustomer.currentBalance || 0) + newDue,
+          });
+        }
+      }
     }
 
     await refreshAll();
@@ -611,8 +746,30 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteSaleOrder = async (id: string) => {
+    const existingOrder = await getFromStore<SaleOrder>(STORES.SALES, id);
     await deleteFromStore(STORES.SALES, id);
-    setSales((prev) => prev.filter((s) => s.id !== id));
+
+    if (existingOrder && Number(existingOrder.dueAmount || 0) > 0) {
+      const allCustomers = await getAllFromStore<Customer>(STORES.CUSTOMERS);
+      const normName = (existingOrder.customerName || '').trim().toLowerCase();
+      const linkedCustomer = existingOrder.customerId
+        ? allCustomers.find((c) => c.id === existingOrder.customerId)
+        : normName
+        ? allCustomers.find((c) => c.name.trim().toLowerCase() === normName)
+        : undefined;
+
+      if (linkedCustomer) {
+        await putInStore(STORES.CUSTOMERS, {
+          ...linkedCustomer,
+          currentBalance: Math.max(
+            0,
+            Number(linkedCustomer.currentBalance || 0) - Number(existingOrder.dueAmount || 0)
+          ),
+        });
+      }
+    }
+
+    await refreshAll();
   };
 
   // PRODUCTION (Adds to Finished Goods, deducts used Raw Materials and Packaging)

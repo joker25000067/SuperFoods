@@ -32,6 +32,8 @@ export const SalesModule: React.FC = () => {
   const [selectedOrderForPrint, setSelectedOrderForPrint] = useState<SaleOrder | null>(null);
   const [printLayout, setPrintLayout] = useState<'greenPad' | 'formalA4'>('greenPad');
   const [spareToast, setSpareToast] = useState<string | null>(null);
+  const [editorError, setEditorError] = useState<string>('');
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
 
   // Quick New Product Modal
   const [isQuickProductModalOpen, setIsQuickProductModalOpen] = useState(false);
@@ -160,6 +162,7 @@ export const SalesModule: React.FC = () => {
   const handleOpenNewOrder = () => {
     const nextNum = (sales.length + 1).toString().padStart(4, '0');
     setEditingId(null);
+    setEditorError('');
     setInvoiceNo(`${settings.orderInvoicePrefix || 'ORD-'}${nextNum}`);
     setOrderDate(getTodayDateString());
     setCustomerId('');
@@ -178,6 +181,7 @@ export const SalesModule: React.FC = () => {
   // Open editor for existing order
   const handleEditOrder = (order: SaleOrder) => {
     setEditingId(order.id);
+    setEditorError('');
     setInvoiceNo(order.invoiceNo);
     setOrderDate(order.date);
     setCustomerId(order.customerId);
@@ -187,7 +191,7 @@ export const SalesModule: React.FC = () => {
     setItems(order.items.length > 0 ? [...order.items] : [{ id: '1', productName: '', qty: 1, unit: 'packet', rate: 0, amount: 0 }]);
     setDiscount(order.discount || 0);
     setPaidAmount(order.paidAmount || 0);
-    setPaymentMode(order.paymentMode);
+    setPaymentMode(order.paymentMode as 'Cash' | 'Bank' | 'Credit' | 'Partial');
     setNotes(order.notes || '');
     setSignatureText(order.signatureText || '');
     setIsEditorOpen(true);
@@ -195,9 +199,9 @@ export const SalesModule: React.FC = () => {
 
   // Reset current order sheet to standard Ravi Nimko Pad
   const handleResetToStandardPad = () => {
-    if (confirm('Load fresh Ravi Nimko order sheet (13 standard variants + spare rows)? Existing entered quantities in this form will be reset.')) {
-      setItems(getStandardRaviNimkoPadItems());
-    }
+    setItems(getStandardRaviNimkoPadItems());
+    setSpareToast('Reloaded standard Ravi Nimko order pad.');
+    setTimeout(() => setSpareToast(null), 2500);
   };
 
   // Clear all quantities in the sheet
@@ -295,7 +299,7 @@ export const SalesModule: React.FC = () => {
   const handleSaveSpareToCatalog = async (index: number) => {
     const row = items[index];
     if (!row.productName.trim()) {
-      alert('Please enter a product name first before saving to catalog.');
+      setEditorError('Please enter a product name first before saving to catalog.');
       return;
     }
 
@@ -332,7 +336,7 @@ export const SalesModule: React.FC = () => {
   const handleQuickAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickName.trim()) {
-      alert('Product name is required.');
+      setEditorError('Product name is required.');
       return;
     }
 
@@ -377,6 +381,7 @@ export const SalesModule: React.FC = () => {
 
   const handleSelectCustomer = (cId: string) => {
     setCustomerId(cId);
+    setEditorError('');
     const c = customers.find((cust) => cust.id === cId);
     if (c) {
       setCustomerName(c.name);
@@ -385,24 +390,69 @@ export const SalesModule: React.FC = () => {
     }
   };
 
+  const handleCustomerNameChange = (value: string) => {
+    setCustomerName(value);
+    setEditorError('');
+    const norm = value.trim().toLowerCase();
+    if (!norm) {
+      setCustomerId('');
+      return;
+    }
+    const matched = customers.find(
+      (c) =>
+        c.name.trim().toLowerCase() === norm ||
+        (c.shopName && c.shopName.trim().toLowerCase() === norm)
+    );
+    if (matched) {
+      setCustomerId(matched.id);
+      if (!customerPhone) setCustomerPhone(matched.phone || '');
+      if (!customerArea) setCustomerArea(matched.cityOrArea || matched.shopName || '');
+    } else {
+      setCustomerId('');
+    }
+  };
+
+  const matchedCustomer =
+    (customerId ? customers.find((c) => c.id === customerId) : undefined) ||
+    (customerName.trim()
+      ? customers.find(
+          (c) =>
+            c.name.trim().toLowerCase() === customerName.trim().toLowerCase() ||
+            (c.shopName && c.shopName.trim().toLowerCase() === customerName.trim().toLowerCase())
+        )
+      : undefined);
+
   // Calculations
   // Only include items where qty > 0 and productName is not empty for actual totals
   const subTotal = items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
   const totalAmount = Math.max(0, subTotal - (Number(discount) || 0));
   const dueAmount = Math.max(0, totalAmount - (Number(paidAmount) || 0));
 
+  const editingExistingOrder = editingId ? sales.find((s) => s.id === editingId) : undefined;
+  const previousCustomerDue = matchedCustomer ? Number(matchedCustomer.currentBalance || 0) : 0;
+  const projectedCustomerDue = editingExistingOrder
+    ? Math.max(
+        0,
+        previousCustomerDue +
+          (editingExistingOrder.customerId === matchedCustomer?.id
+            ? dueAmount - Number(editingExistingOrder.dueAmount || 0)
+            : dueAmount)
+      )
+    : previousCustomerDue + dueAmount;
+
   const handleSaveOrder = async (andPrint: boolean = false) => {
     if (!customerName.trim()) {
-      alert('Please enter or select a customer name.');
+      setEditorError('Please enter or select a customer name.');
       return;
     }
 
     const validItems = items.filter((it) => it.productName.trim() !== '' && (it.qty > 0 || it.amount > 0));
     if (validItems.length === 0) {
-      alert('Please add at least one product with quantity and rate.');
+      setEditorError('Please add at least one product with quantity and rate.');
       return;
     }
 
+    setEditorError('');
     let status: 'Paid' | 'Due' | 'Partial' = 'Due';
     if (dueAmount === 0 && totalAmount > 0) {
       status = 'Paid';
@@ -414,8 +464,8 @@ export const SalesModule: React.FC = () => {
       id: editingId || undefined,
       invoiceNo: invoiceNo || `ORD-${Date.now().toString().slice(-4)}`,
       date: orderDate,
-      customerId,
-      customerName,
+      customerId: matchedCustomer?.id || customerId || '',
+      customerName: customerName.trim(),
       customerPhone,
       customerArea,
       items: validItems,
@@ -626,17 +676,36 @@ export const SalesModule: React.FC = () => {
                         >
                           Edit
                         </button>
-                        <button
-                          onClick={() => {
-                            if (confirm(`Delete Order #${order.invoiceNo}?`)) {
-                              deleteSaleOrder(order.id);
-                            }
-                          }}
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
-                          title="Delete"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDeleteOrderId === order.id ? (
+                          <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-md px-1.5 py-0.5">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await deleteSaleOrder(order.id);
+                                setConfirmDeleteOrderId(null);
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white rounded cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOrderId(null)}
+                              className="px-1 py-0.5 text-[10px] font-semibold text-gray-600 hover:text-gray-900 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteOrderId(order.id)}
+                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
+                            title="Delete Order"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -737,6 +806,20 @@ export const SalesModule: React.FC = () => {
               </div>
             </div>
 
+            {/* Error Banner */}
+            {editorError && (
+              <div className="bg-rose-50 border-b border-rose-200 px-5 py-2 text-xs font-semibold text-rose-700 flex items-center justify-between gap-2">
+                <span>{editorError}</span>
+                <button
+                  type="button"
+                  onClick={() => setEditorError('')}
+                  className="text-rose-500 hover:text-rose-800 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
             {/* Notification Toast */}
             {spareToast && (
               <div className="bg-emerald-50 border-b border-emerald-200 px-5 py-2 text-xs font-medium text-emerald-800 flex items-center gap-2">
@@ -768,30 +851,67 @@ export const SalesModule: React.FC = () => {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block font-semibold text-gray-700 mb-1">Customer Name / Shop</label>
+                  <label className="block font-semibold text-gray-700 mb-1">Customer Name / Shop *</label>
                   <div className="flex gap-1.5">
                     <input
                       type="text"
+                      list="sales-customer-list"
                       placeholder="Type customer name or select..."
                       value={customerName}
-                      onChange={(e) => setCustomerName(e.target.value)}
+                      onChange={(e) => handleCustomerNameChange(e.target.value)}
                       className="w-full px-2.5 py-1.5 rounded border border-gray-300 focus:outline-none focus:ring-1 focus:ring-blue-500 font-medium"
                     />
+                    <datalist id="sales-customer-list">
+                      {customers.map((c) => (
+                        <option key={c.id} value={c.name} />
+                      ))}
+                    </datalist>
                     {customers.length > 0 && (
                       <select
                         onChange={(e) => handleSelectCustomer(e.target.value)}
-                        value={customerId}
-                        className="px-2 py-1.5 rounded border border-gray-300 text-gray-600 bg-white"
+                        value={matchedCustomer?.id || customerId}
+                        className="px-2 py-1.5 rounded border border-gray-300 text-gray-700 bg-white max-w-[190px]"
                       >
-                        <option value="">Quick Select</option>
+                        <option value="">Quick Select Customer</option>
                         {customers.map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.name} {c.shopName ? `(${c.shopName})` : ''}
+                            {c.name} {c.shopName ? `(${c.shopName})` : ''} — Due:{' '}
+                            {formatCurrency(c.currentBalance || 0, settings.currencySymbol)}
                           </option>
                         ))}
                       </select>
                     )}
                   </div>
+                  {matchedCustomer ? (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] bg-amber-50 border border-amber-200 text-amber-900 px-2.5 py-1 rounded-md">
+                      <span className="font-bold">Linked: {matchedCustomer.name}</span>
+                      <span>|</span>
+                      <span>
+                        Previous Due:{' '}
+                        <strong className="font-mono">
+                          {formatCurrency(previousCustomerDue, settings.currencySymbol)}
+                        </strong>
+                      </span>
+                      <span>+</span>
+                      <span>
+                        Order Due:{' '}
+                        <strong className="font-mono">
+                          {formatCurrency(dueAmount, settings.currencySymbol)}
+                        </strong>
+                      </span>
+                      <span>=</span>
+                      <span className="text-amber-950 font-bold">
+                        New Total Due:{' '}
+                        <span className="font-mono">
+                          {formatCurrency(projectedCustomerDue, settings.currencySymbol)}
+                        </span>
+                      </span>
+                    </div>
+                  ) : customerName.trim() ? (
+                    <p className="mt-1 text-[10.5px] text-blue-700 font-medium">
+                      New customer &quot;{customerName.trim()}&quot; will be automatically added to Customers with this order&apos;s due balance.
+                    </p>
+                  ) : null}
                 </div>
 
                 <div>
@@ -1392,7 +1512,18 @@ export const SalesModule: React.FC = () => {
                     </span>
                   </div>
                   <div className="flex justify-between items-center text-emerald-700 font-semibold">
-                    <span>Paid / Advance:</span>
+                    <div className="flex items-center gap-2">
+                      <span>Paid / Advance:</span>
+                      {totalAmount > 0 && paidAmount !== totalAmount && (
+                        <button
+                          type="button"
+                          onClick={() => setPaidAmount(totalAmount)}
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          Full Paid
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="number"
                       min="0"
@@ -1403,11 +1534,27 @@ export const SalesModule: React.FC = () => {
                     />
                   </div>
                   <div className="flex justify-between items-center text-amber-800 font-bold border-t border-gray-200 pt-1.5">
-                    <span>Balance Due:</span>
+                    <span>This Order Due:</span>
                     <span className="font-mono">
                       {formatCurrency(dueAmount, settings.currencySymbol)}
                     </span>
                   </div>
+                  {matchedCustomer && (
+                    <>
+                      <div className="flex justify-between items-center text-gray-600 text-[11px] pt-1 border-t border-dashed border-gray-300">
+                        <span>Customer Previous Due:</span>
+                        <span className="font-mono font-semibold">
+                          {formatCurrency(previousCustomerDue, settings.currencySymbol)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center text-amber-900 font-extrabold bg-amber-50 px-2 py-1 rounded border border-amber-200">
+                        <span>New Total Customer Due:</span>
+                        <span className="font-mono">
+                          {formatCurrency(projectedCustomerDue, settings.currencySymbol)}
+                        </span>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
